@@ -34,12 +34,33 @@ main.solo{grid-template-columns:1fr}
 #st-basket li button{border:0;background:#F3E9D2;border-radius:8px;width:38px;height:34px;font-size:20px}
 .disc{margin-top:10px;border:1px solid var(--line);border-radius:12px;padding:8px 12px}
 .disc h3{margin:0 0 8px;font-size:16px}
-#st-disc-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#st-disc-opts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 #st-disc-opts button{min-height:58px;border-radius:12px;border:2px solid var(--ink);background:transparent;font-weight:800;font-size:17px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--ink)}
 #st-disc-opts button small{font-weight:600;font-size:13px;opacity:.75}
 #st-disc-opts button.on{background:var(--ok);border-color:var(--ok);color:#fff}
 #st-disc-opts button:disabled{opacity:.3}
 #st-disc-note{margin:6px 0 0;font-size:14px;color:#6b5a4e}
+#st-dc-panel{display:flex;gap:8px;align-items:center;margin-top:8px}
+#st-dc-panel[hidden]{display:none}
+#st-dc-kind{display:flex;gap:6px}
+#st-dc-kind button{min-height:48px;padding:0 14px;border-radius:12px;border:2px solid var(--ink);background:transparent;font-weight:800;font-size:16px;color:var(--ink)}
+#st-dc-kind button.on{background:var(--ok);border-color:var(--ok);color:#fff}
+#st-dc-val{flex:1;min-width:0;min-height:48px;font:inherit;font-size:20px;font-weight:700;padding:6px 10px;border:2px solid var(--ink);border-radius:12px;text-align:right}
+.exp-form{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.exp-form input,.exp-form select{font:inherit;font-size:16px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;min-width:0;width:100%;background:#fff}
+.exp-form #st-x-note,.exp-form #st-x-add{grid-column:1/-1}
+.exp-form #st-x-add,#st-x-export{min-height:48px;border-radius:12px;border:0;background:var(--navy);color:#fff;font-weight:700;font-size:16px}
+#st-x-export{width:100%;margin-top:8px;background:transparent;color:var(--ink);border:2px solid var(--line)}
+#st-x-msg{margin:6px 0 0;font-size:13px;color:#B3261E;min-height:16px}
+#st-x-list,.plain{list-style:none;margin:0;padding:0;font-size:15px}
+#st-x-list li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+#st-x-list button{border:0;background:#F3E9D2;border-radius:8px;width:34px;height:30px;font-size:18px;flex:none}
+#st-h-day{width:100%;font:inherit;font-size:16px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:8px}
+.hs-head{font-weight:700;margin:4px 0}
+.hs-warn{background:#FFF3D6;border-radius:10px;padding:8px 10px;font-size:14px;margin:8px 0}
+#st-h-body h3{margin:12px 0 4px;font-size:15px}
+#st-h-body td input{width:56px}
+.plain li{padding:4px 0;border-bottom:1px solid var(--line)}
 #st-basket-empty{color:#6b5a4e;font-size:15px;margin:4px 0}
 .paid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
 .paid button{min-height:64px;border:0;border-radius:14px;font-weight:800;font-size:19px;color:#fff;background:var(--ok)}
@@ -116,6 +137,10 @@ td input{width:64px;font:inherit;padding:4px 6px;border:1px solid var(--line);bo
       <div class="disc" id="st-disc">
         <h3>Discount</h3>
         <div id="st-disc-opts"></div>
+        <div id="st-dc-panel" hidden>
+          <div id="st-dc-kind"><button type="button" data-ckind="rs" aria-pressed="true">₹ off</button><button type="button" data-ckind="pct" aria-pressed="false">% off</button></div>
+          <input id="st-dc-val" inputmode="decimal" autocomplete="off" placeholder="Amount" aria-label="Custom discount amount">
+        </div>
         <p id="st-disc-note"></p>
       </div>
       <details class="buyer" id="st-buyer">
@@ -169,6 +194,25 @@ td input{width:64px;font:inherit;padding:4px 6px;border:1px solid var(--line);bo
       <h2>Earlier days</h2>
       <ul id="st-days"></ul>
     </div>
+    <div class="card" data-card="history" hidden>
+      <h2>Past days · check stock and sales</h2>
+      <select id="st-h-day" aria-label="Pick a day"></select>
+      <div id="st-h-body"></div>
+    </div>
+    <div class="card" data-card="expenses" hidden>
+      <h2>Stall expenses</h2>
+      <div class="exp-form">
+        <input type="date" id="st-x-date" aria-label="Date of the expense">
+        <select id="st-x-cat" aria-label="Expense category"><option>Stall fee</option><option>Travel</option><option>Food</option><option>Staff</option><option>Packaging</option><option>Other</option></select>
+        <input type="text" id="st-x-amt" inputmode="numeric" autocomplete="off" placeholder="Amount (₹)" aria-label="Expense amount in rupees">
+        <input type="text" id="st-x-note" autocomplete="off" placeholder="Note (optional)" aria-label="Expense note">
+        <button type="button" id="st-x-add">Add expense</button>
+      </div>
+      <p id="st-x-msg" role="status"></p>
+      <ul id="st-x-list"></ul>
+      <p class="fee" id="st-x-total"></p>
+      <button type="button" id="st-x-export">Export expenses (CSV)</button>
+    </div>
   </aside>
 </main>
 <div id="st-mix" hidden role="dialog" aria-modal="true" aria-labelledby="st-mix-title">
@@ -192,6 +236,8 @@ td input{width:64px;font:inherit;padding:4px 6px;border:1px solid var(--line);bo
     <label class="vw"><input type="checkbox" data-view="packs">Packs by Flavor and stock</label>
     <label class="vw"><input type="checkbox" data-view="log">Recent customers</label>
     <label class="vw"><input type="checkbox" data-view="days">Earlier days</label>
+    <label class="vw"><input type="checkbox" data-view="history">Past days (check stock and sales)</label>
+    <label class="vw"><input type="checkbox" data-view="expenses">Stall expenses</label>
     <h4>Costs for contribution (₹, kept on this iPad only)</h4>
     <div class="costs">
       <label>Original box<input id="st-cost-original" inputmode="numeric"></label>
@@ -206,6 +252,6 @@ td input{width:64px;font:inherit;padding:4px 6px;border:1px solid var(--line);bo
 </div>
 <div id="st-flash" hidden role="status" aria-live="polite"></div>
 <script src="js/prices.js?v=9" data-no-reload></script>
-<script src="js/stall.js?v=6"></script>
+<script src="js/stall.js?v=7"></script>
 </body>
 </html>

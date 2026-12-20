@@ -4,6 +4,8 @@
 // tier the customer has reached; only loose boxes count and only loose boxes are discounted (no discount on gift boxes or
 // hampers). Customers can see the iPad, so every dashboard card starts hidden and the gear ticks each one on for this iPad (6 Nov
 // 2026). Contribution uses costs typed on the iPad: this file is public, so no cost is ever written here.
+// 20 Dec 2026: a Custom discount (rupees or percent, loose boxes only, held at 50%), a Past days card (opening, sold, expected left and a
+// counted figure for any day, to check stock and sales), and a Stall expenses log. Expenses and counts stay on this iPad (the server copy is sales only).
 (function () {
   'use strict';
   var KEY = 'munchingo-stall-v1';
@@ -11,7 +13,7 @@
   // accepted, so offline selling just catches up later. The key is typed on the iPad once (never in this file).
   var KEY_STORE = 'munchingo-stall-key', SYNC_URL = 'https://munchingo-whatsapp-webhook.onrender.com/api/stall/sync';
   var VIEW_STORE = 'munchingo-stall-view', COST_STORE = 'munchingo-stall-costs', GST = 0.05;
-  var CARDS = ['today', 'contrib', 'packs', 'log', 'days'], COSTS = ['original', 'ajwain', 'kesari', 'lite', 'h3', 'h4'];
+  var CARDS = ['today', 'contrib', 'packs', 'log', 'days', 'history', 'expenses'], COSTS = ['original', 'ajwain', 'kesari', 'lite', 'h3', 'h4'];
   var CONSENT = 'OK to send me new Flavors and offers on WhatsApp? A few messages a month at most. Reply STOP any time to stop.';   // must match the box on the page
   var FLAV = [
     { id: 'original', name: 'Original' },
@@ -41,6 +43,8 @@
     });
   }
   var TIERS = [{ min: 500, off: 50 }, { min: 1000, off: 100 }, { min: 2000, off: 250 }];   // loose-box total -> rupees off
+  var CUSTOM_MAX_PCT = 50, CUSTOM_ASK_PCT = 25;   // a custom discount is held at 50% of the loose boxes; above 25% the seller is asked first
+  var EXP_CATS = ['Stall fee', 'Travel', 'Food', 'Staff', 'Packaging', 'Other'];
   var $ = function (id) { return document.getElementById(id); };
   var rupees = function (n) { return '₹' + Math.round(n).toLocaleString('en-IN'); };
 
@@ -57,6 +61,8 @@
     if (!day.orders) day.orders = [];
     if (!day.opening) day.opening = {};
     if (!day.basket) day.basket = [];
+    if (!day.expenses) day.expenses = [];
+    if (!day.counted) day.counted = {};
     if (day.sales && day.sales.length) {
       day.sales.forEach(function (s) { day.orders.push({ id: s.id, n: day.orders.length + 1, t: s.t, pay: s.pay, lines: [{ item: s.item, name: s.name, price: s.price, hamper: !!s.hamper, mix: s.mix }] }); });
     }
@@ -74,22 +80,33 @@
   function niceDay(day) { var p = day.split('-'); return Number(p[2]) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(p[1]) - 1] + ' ' + p[0]; }
 
   var looseTotal = function (lines) { return lines.reduce(function (a, l) { return a + (l.hamper ? 0 : l.price); }, 0); };
-  // The tapped discount, dropped automatically if packs come out and the customer falls below that tier.
-  function chosenOff(dd) {
-    var off = dd.off || 0, t = TIERS.filter(function (x) { return x.off === off; })[0];
-    return t && looseTotal(dd.basket) >= t.min ? off : 0;
+  // A custom discount: rupees or percent of the LOOSE boxes only, held at CUSTOM_MAX_PCT. Hampers are never discounted.
+  function customOff(dd, loose) {
+    var c = dd.custom; if (!c || !(c.v > 0) || !loose) return 0;
+    var cap = Math.floor(loose * CUSTOM_MAX_PCT / 100);
+    var off = c.kind === 'pct' ? Math.round(loose * c.v / 100) : Math.round(c.v);
+    return Math.max(0, Math.min(off, cap));
   }
+  var customRaw = function (dd, loose) { var c = dd.custom; return !c || !(c.v > 0) ? 0 : (c.kind === 'pct' ? Math.round(loose * c.v / 100) : Math.round(c.v)); };
+  // The chosen discount: a tapped tier (dropped automatically if packs come out and the customer falls below that tier) or the custom one.
+  function chosenOff(dd) {
+    var loose = looseTotal(dd.basket);
+    if (dd.custom) return customOff(dd, loose);
+    var off = dd.off || 0, t = TIERS.filter(function (x) { return x.off === off; })[0];
+    return t && loose >= t.min ? off : 0;
+  }
+  function resetDisc(dd) { dd.off = 0; dd.custom = null; dd.customOpen = false; }
   // At Paid the discount is spread over the loose lines (each keeps its list price), so every line carries what was actually
-  // charged and the server's total (the sum of line prices) matches the UPI or cash received.
+  // charged and the server's total (the sum of line prices) matches the UPI or cash received. Every rupee is placed, none below zero.
   function applyOffer(basket, off) {
     var lines = basket.map(function (l) { var c = {}; for (var k in l) c[k] = l[k]; return c; });
-    var loose = looseTotal(lines), left = off;
     if (!off) return { lines: lines, off: 0 };
-    var idx = []; lines.forEach(function (l, i) { if (!l.hamper) idx.push(i); });
-    idx.forEach(function (i, k) {
-      var l = lines[i], share = k === idx.length - 1 ? left : Math.round(off * l.price / loose);
-      left -= share; l.list = l.price; l.price -= share;
-    });
+    var loose = looseTotal(lines), idx = [];
+    lines.forEach(function (l, i) { if (!l.hamper) idx.push(i); });
+    var share = idx.map(function (i) { return Math.floor(off * lines[i].price / loose); });
+    var rem = off - share.reduce(function (a, b) { return a + b; }, 0), k = 0, guard = 0;
+    while (rem > 0 && guard++ < 10000) { var j = k++ % idx.length; if (share[j] < lines[idx[j]].price) { share[j]++; rem--; } }
+    idx.forEach(function (i, j) { lines[i].list = lines[i].price; lines[i].price -= share[j]; });
     return { lines: lines, off: off };
   }
   var orderTotal = function (o) { return o.lines.reduce(function (a, l) { return a + l.price; }, 0); };
@@ -106,6 +123,9 @@
     return FLAV.filter(function (f) { return mix[f.id]; }).map(function (f) { return (mix[f.id] > 1 ? mix[f.id] + '× ' : '') + f.name; }).join(', ');
   }
   var lineText = function (l) { return l.name + (l.hamper ? ' (' + mixText(l.mix) + ')' : ''); };
+  var offerText = function (o) { return o.offer ? ' (' + rupees(o.offer) + ' off' + (o.offerKind === 'custom' ? ' · custom' : '') + ')' : ''; };
+  var orderText = function (o, who) { return '#' + o.n + '  ' + istParts(o.t).time + '  ' + o.lines.map(lineText).join(' + ') + '  ' + rupees(orderTotal(o)) + offerText(o) + (o.pay === 'cash' ? ' · cash' : ' · UPI') + (o.buyer ? ' · 📱' + (who ? ' ' + (o.buyer.name || o.buyer.phone) : '') : ''); };
+  var signed = function (n) { return (n < 0 ? '-' : '') + rupees(Math.abs(n)); };
 
   // ── basket and payment ──
   function addLine(itemId, mix) {
@@ -114,8 +134,21 @@
     persist(); render();
   }
   function removeLine(i) { dayData(today).basket.splice(i, 1); persist(); render(); }
-  function clearBasket() { var dd = dayData(today); dd.basket = []; dd.off = 0; persist(); render(); }
-  function setOff(off) { var dd = dayData(today); dd.off = dd.off === off ? 0 : off; persist(); render(); }
+  function clearBasket() { var dd = dayData(today); dd.basket = []; resetDisc(dd); persist(); render(); }
+  function setOff(off) { var dd = dayData(today), was = dd.off === off && !dd.custom; resetDisc(dd); dd.off = was ? 0 : off; persist(); render(); }
+  // Custom button: opens or closes the amount box; typing an amount takes any tier off.
+  function toggleCustom() {
+    var dd = dayData(today);
+    if (dd.customOpen || dd.custom) resetDisc(dd); else { resetDisc(dd); dd.customOpen = true; }
+    persist(); render();
+  }
+  function setCustomKind(kind) { var dd = dayData(today); dd.ckind = kind; if (dd.custom) dd.custom.kind = kind; persist(); render(); }
+  function setCustomValue(raw) {
+    var dd = dayData(today), v = Number(String(raw).replace(/,/g, '').trim());
+    dd.off = 0; dd.customOpen = true;
+    dd.custom = isFinite(v) && v > 0 ? { kind: dd.ckind || 'rs', v: v } : null;
+    persist(); render();
+  }
   // Buyer details: kept ONLY with a valid 10-digit mobile AND the ticked marketing box. No tick, nothing about the buyer is stored.
   function tenDigits(v) { var d = String(v || '').replace(/\D/g, ''); if (d.length === 12 && d.indexOf('91') === 0) d = d.slice(2); if (d.length === 11 && d[0] === '0') d = d.slice(1); return /^[6-9]\d{9}$/.test(d) ? d : null; }
   function readBuyer() {
@@ -129,13 +162,15 @@
   function clearBuyer() { $('st-b-name').value = ''; $('st-b-phone').value = ''; $('st-b-ok').checked = false; $('st-b-note').textContent = ''; $('st-buyer').open = false; }
   function paid(pay) {
     var dd = dayData(today); if (!dd.basket.length) return;
+    var off = chosenOff(dd), isCustom = !!(off && dd.custom), loose = looseTotal(dd.basket);
+    if (isCustom && off * 100 > loose * CUSTOM_ASK_PCT && !window.confirm(rupees(off) + ' off is ' + Math.round(off * 100 / loose) + '% of the boxes. Record this sale?')) return;
     var rb = readBuyer();
     var now = Date.now(); dd.seq += 1;
-    var ap = applyOffer(dd.basket, chosenOff(dd));
+    var ap = applyOffer(dd.basket, off);
     var o = { id: now + '-' + Math.random().toString(36).slice(2, 6), n: dd.seq, t: now, pay: pay, lines: ap.lines };
-    if (ap.off) o.offer = ap.off;
+    if (ap.off) { o.offer = ap.off; o.offerKind = isCustom ? 'custom' : 'tier'; }
     if (rb.buyer) o.buyer = rb.buyer;
-    dd.orders.push(o); dd.basket = []; dd.off = 0;
+    dd.orders.push(o); dd.basket = []; resetDisc(dd);
     clearBuyer();
     persist(); render(); flash('#' + o.n + ' ' + rupees(orderTotal(o)) + (pay === 'cash' ? ' cash' : ' UPI') + (rb.buyer ? ' · buyer saved' : '') + (rb.note ? ' · ' + rb.note : ''));
   }
@@ -222,13 +257,23 @@
     });
     $('st-basket-empty').hidden = dd.basket.length > 0;
     var opts = $('st-disc-opts'); opts.textContent = '';
+    var isCustom = !!(dd.custom && off), tierOn = off && !dd.custom;
     TIERS.forEach(function (t) {
       var x = document.createElement('button'); x.type = 'button'; x.setAttribute('data-off', String(t.off));
-      x.disabled = loose < t.min; x.className = off === t.off ? 'on' : ''; x.setAttribute('aria-pressed', off === t.off ? 'true' : 'false');
+      x.disabled = loose < t.min; x.className = tierOn && off === t.off ? 'on' : ''; x.setAttribute('aria-pressed', tierOn && off === t.off ? 'true' : 'false');
       x.innerHTML = rupees(t.off) + ' off<small>' + rupees(t.min) + '+</small>'; opts.appendChild(x);
     });
-    var next = TIERS.filter(function (t) { return loose < t.min; })[0];
-    $('st-disc-note').textContent = off ? rupees(off) + ' off applied (loose boxes ' + rupees(loose) + ')'
+    var cb = document.createElement('button'); cb.type = 'button'; cb.setAttribute('data-custom', '1');
+    cb.disabled = loose <= 0; cb.className = isCustom ? 'on' : ''; cb.setAttribute('aria-pressed', isCustom ? 'true' : 'false');
+    cb.innerHTML = 'Custom<small>your amount</small>'; opts.appendChild(cb);
+    var panel = $('st-dc-panel'), isOpen = !!(dd.customOpen || dd.custom) && loose > 0, kindNow = dd.ckind || 'rs', inp = $('st-dc-val');
+    panel.hidden = !isOpen;
+    Array.prototype.forEach.call(document.querySelectorAll('#st-dc-kind button'), function (k) { var on = k.getAttribute('data-ckind') === kindNow; k.className = on ? 'on' : ''; k.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+    if (document.activeElement !== inp) inp.value = dd.custom ? String(dd.custom.v) : '';
+    var next = TIERS.filter(function (t) { return loose < t.min; })[0], raw = customRaw(dd, loose);
+    $('st-disc-note').textContent = isCustom ? rupees(off) + ' off applied (custom, loose boxes ' + rupees(loose) + ')' + (raw > off ? ' · held at the ' + CUSTOM_MAX_PCT + '% limit' : '')
+      : off ? rupees(off) + ' off applied (loose boxes ' + rupees(loose) + ')'
+      : isOpen ? 'Type an amount. Loose boxes only, up to ' + CUSTOM_MAX_PCT + '% off.'
       : next && loose ? 'Loose boxes ' + rupees(loose) + ' · ' + rupees(next.min - loose) + ' more unlocks ' + rupees(next.off) + ' off' : 'Loose boxes only. Hampers are never discounted.';
     $('st-basket-total').textContent = rupees(bt);
     $('st-paid-upi').textContent = 'Paid UPI' + (bt ? ' ' + rupees(bt) : '');
@@ -238,7 +283,7 @@
     var log = $('st-log'); log.textContent = '';
     dd.orders.slice().reverse().slice(0, 30).forEach(function (o) {
       var li = document.createElement('li');
-      li.appendChild(document.createTextNode('#' + o.n + '  ' + istParts(o.t).time + '  ' + o.lines.map(lineText).join(' + ') + '  ' + rupees(orderTotal(o)) + (o.offer ? ' (' + rupees(o.offer) + ' off)' : '') + (o.pay === 'cash' ? ' · cash' : ' · UPI') + (o.buyer ? ' · 📱 ' + (o.buyer.name || o.buyer.phone) : '')));
+      li.appendChild(document.createTextNode(orderText(o, true)));
       var x = document.createElement('button'); x.type = 'button'; x.setAttribute('data-del', o.id); x.setAttribute('aria-label', 'Delete customer #' + o.n); x.textContent = '×';
       li.appendChild(x); log.appendChild(li);
     });
@@ -248,30 +293,121 @@
       li.textContent = niceDay(k) + ': ' + x.customers + (x.customers === 1 ? ' customer, ' : ' customers, ') + rupees(x.total) + ' (UPI ' + rupees(x.upi) + ', cash ' + rupees(x.cash) + ')';
       days.appendChild(li);
     });
+    renderHistory(); renderExpenses();
     $('st-warn').hidden = saved;
   }
 
   // ── export: one row per pack line, with the customer number and total to match a UPI payment ──
   function csv() {
-    var rows = ['date,time,customer,item,original,ajwain,kesari,sugar_lite,price,payment,customer_total,buyer_name,buyer_phone,marketing_ok,list_price,offer_off'];
+    var rows = ['date,time,customer,item,original,ajwain,kesari,sugar_lite,price,payment,customer_total,buyer_name,buyer_phone,marketing_ok,list_price,offer_off,offer_type'];
     Object.keys(mem.days).sort().forEach(function (k) {
       mem.days[k].orders.forEach(function (o) {
         var ot = orderTotal(o);
         o.lines.forEach(function (l) {
           rows.push([k, istParts(o.t).time, o.n, l.name, l.mix.original || 0, l.mix.ajwain || 0, l.mix.kesari || 0, l.mix.lite || 0, l.price, o.pay, ot,
-            o.buyer ? '"' + String(o.buyer.name || '').replace(/"/g, '""') + '"' : '', o.buyer ? o.buyer.phone : '', o.buyer ? 'yes' : '', l.list || l.price, o.offer || 0].join(','));
+            o.buyer ? '"' + String(o.buyer.name || '').replace(/"/g, '""') + '"' : '', o.buyer ? o.buyer.phone : '', o.buyer ? 'yes' : '', l.list || l.price, o.offer || 0, o.offerKind || (o.offer ? 'tier' : '')].join(','));
         });
       });
     });
     return rows.join('\n') + '\n';
   }
-  function exportCsv() {
-    var name = 'munchingo-stall-' + today + '.csv', data = csv();
+  function exportCsv() { shareFile('munchingo-stall-' + today + '.csv', csv()); }
+  function shareFile(name, data) {
     try {
       var file = new File([data], name, { type: 'text/csv' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) { navigator.share({ files: [file], title: name }).catch(function () {}); return; }
     } catch (e) { /* fall through to download */ }
     var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'text/csv' })); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  // ── stall expenses: kept on this iPad per day (not sent to the server); CSV export ──
+  function allExpenses() {
+    var out = [];
+    Object.keys(mem.days).forEach(function (k) { mem.days[k].expenses.forEach(function (e) { out.push({ day: k, e: e }); }); });
+    return out.sort(function (a, b) { return a.day === b.day ? b.e.t - a.e.t : (a.day < b.day ? 1 : -1); });
+  }
+  function addExpense() {
+    var day = $('st-x-date').value, raw = String($('st-x-amt').value).replace(/,/g, '').trim(), amt = raw === '' ? NaN : Number(raw), cat = $('st-x-cat').value, msg = $('st-x-msg');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < '2024-01-01' || day > '2100-01-01') { msg.textContent = 'Pick the date of the expense.'; return; }
+    if (!isFinite(amt) || amt <= 0 || amt > 1000000) { msg.textContent = 'Type the amount in rupees (more than 0).'; return; }
+    if (EXP_CATS.indexOf(cat) < 0) cat = 'Other';
+    var e = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 6), t: Date.now(), cat: cat, amt: Math.round(amt), note: $('st-x-note').value.trim().slice(0, 80) };
+    dayData(day).expenses.push(e);
+    $('st-x-amt').value = ''; $('st-x-note').value = ''; msg.textContent = '';
+    persist(); render(); flash('Expense ' + rupees(e.amt) + ' saved');
+  }
+  function delExpense(ref) {
+    var parts = ref.split('|'), list = mem.days[parts[0]] && mem.days[parts[0]].expenses; if (!list) return;
+    var i = list.findIndex(function (e) { return e.id === parts[1]; }); if (i < 0) return;
+    if (!window.confirm('Delete the ' + list[i].cat + ' expense of ' + rupees(list[i].amt) + '?')) return;
+    list.splice(i, 1); persist(); render();
+  }
+  function expensesCsv() {
+    var rows = ['date,category,amount,note'];
+    allExpenses().reverse().forEach(function (x) { rows.push([x.day, x.e.cat, x.e.amt, '"' + String(x.e.note || '').replace(/"/g, '""') + '"'].join(',')); });
+    return rows.join('\n') + '\n';
+  }
+  function renderExpenses() {
+    var list = $('st-x-list'), all = allExpenses(); list.textContent = '';
+    all.slice(0, 40).forEach(function (x) {
+      var li = document.createElement('li');
+      li.appendChild(document.createTextNode(niceDay(x.day).replace(/ \d{4}$/, '') + '  ' + x.e.cat + '  ' + rupees(x.e.amt) + (x.e.note ? '  ' + x.e.note : '')));
+      var b = document.createElement('button'); b.type = 'button'; b.setAttribute('data-xdel', x.day + '|' + x.e.id); b.setAttribute('aria-label', 'Delete this expense'); b.textContent = '×';
+      li.appendChild(b); list.appendChild(li);
+    });
+    var sum = function (a) { return a.reduce(function (n, x) { return n + x.e.amt; }, 0); };
+    $('st-x-total').textContent = all.length ? 'Today ' + rupees(sum(all.filter(function (x) { return x.day === today; }))) + ' · All days ' + rupees(sum(all)) : 'Nothing logged yet.';
+  }
+
+  // ── past days: check each day's stock and sales (opening, sold, expected left, counted) ──
+  var histDay = null;
+  var dayHasData = function (d) { return d.orders.length || d.expenses.length || Object.keys(d.opening).length; };
+  function histDays() { return Object.keys(mem.days).filter(function (k) { return dayHasData(mem.days[k]); }).sort().reverse(); }
+  function el(tag, text, cls) { var n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; }
+  function renderHistory() {
+    var days = histDays(), sel = $('st-h-day'), body = $('st-h-body'), sig = days.join();
+    if (histDay == null || days.indexOf(histDay) < 0) histDay = days.filter(function (k) { return k < today; })[0] || days[0] || null;
+    if (sel.getAttribute('data-sig') !== sig) {
+      sel.textContent = '';
+      days.forEach(function (k) { var t = totals(mem.days[k].orders), o = el('option', niceDay(k) + (k === today ? ' (today)' : '') + ' · ' + t.customers + (t.customers === 1 ? ' customer' : ' customers') + ' · ' + rupees(t.total)); o.value = k; sel.appendChild(o); });
+      sel.setAttribute('data-sig', sig);
+    }
+    sel.hidden = !days.length;
+    if (histDay) sel.value = histDay;
+    body.textContent = '';
+    if (!histDay) { body.appendChild(el('p', 'No days saved on this iPad yet.', 'fee')); return; }
+    var dd = mem.days[histDay], t = totals(dd.orders);
+    body.appendChild(el('p', niceDay(histDay) + ' · ' + t.customers + (t.customers === 1 ? ' customer' : ' customers') + ' · ' + rupees(t.total) + ' (UPI ' + rupees(t.upi) + ', cash ' + rupees(t.cash) + ')', 'hs-head'));
+    var disc = dd.orders.filter(function (o) { return o.offer; }), custom = disc.filter(function (o) { return o.offerKind === 'custom'; });
+    body.appendChild(el('p', disc.length ? 'Discounts given ' + rupees(disc.reduce(function (a, o) { return a + o.offer; }, 0)) + ' on ' + disc.length + (disc.length === 1 ? ' customer' : ' customers') + ' (' + custom.length + ' custom)' : 'No discounts given.', 'fee'));
+    var table = el('table'), head = el('tr');
+    ['Flavor', 'Opening', 'Sold', 'Left', 'Counted', 'Diff'].forEach(function (h) { head.appendChild(el('th', h)); });
+    table.appendChild(el('thead')).appendChild(head);
+    var tb = el('tbody'), missing = false;
+    FLAV.forEach(function (f) {
+      var tr = el('tr'), open = dd.opening[f.id], sold = t.n[f.id], counted = dd.counted[f.id];
+      if (sold > 0 && open == null) missing = true;
+      tr.appendChild(el('td', f.name));
+      var mk = function (id, val, label) { var c = el('td'), i = el('input'); i.id = id; i.setAttribute('inputmode', 'numeric'); i.setAttribute('aria-label', label); i.value = val == null ? '' : String(val); c.appendChild(i); return c; };
+      tr.appendChild(mk('st-h-open-' + f.id, open, f.name + ' opening stock'));
+      var s1 = el('td', String(sold)); s1.id = 'st-h-sold-' + f.id; tr.appendChild(s1);
+      var left = open == null ? null : open - sold, s2 = el('td', left == null ? '–' : String(left)); s2.id = 'st-h-left-' + f.id; tr.appendChild(s2);
+      tr.appendChild(mk('st-h-count-' + f.id, counted, f.name + ' counted'));
+      var diff = counted == null || left == null ? null : counted - left, s3 = el('td', diff == null ? '–' : (diff > 0 ? '+' + diff : String(diff))); s3.id = 'st-h-diff-' + f.id; tr.appendChild(s3);
+      tb.appendChild(tr);
+    });
+    table.appendChild(tb); body.appendChild(table);
+    body.appendChild(el('p', 'Packs include those inside hampers. Left = opening − sold. Type what you counted at close to see any difference.', 'fee'));
+    if (missing) body.appendChild(el('p', 'Opening stock was not entered for this day, so its Left cannot be checked. Type it above if you know it.', 'hs-warn'));
+    var ex = dd.expenses, exTotal = ex.reduce(function (a, e) { return a + e.amt; }, 0);
+    body.appendChild(el('h3', ex.length ? 'Expenses ' + rupees(exTotal) : 'No expenses logged for this day'));
+    if (ex.length) { var ul = el('ul', null, 'plain'); ex.forEach(function (e) { ul.appendChild(el('li', e.cat + '  ' + rupees(e.amt) + (e.note ? '  ' + e.note : ''))); }); body.appendChild(ul); }
+    var contrib = contribution(dd.orders);
+    body.appendChild(el('p', contrib == null ? 'Type the box costs under the gear to see contribution.' : 'Contribution after expenses ' + signed(contrib - exTotal) + ' (' + rupees(contrib) + ' less ' + rupees(exTotal) + ' expenses)', 'fee'));
+    body.appendChild(el('h3', 'Customers'));
+    var ol = el('ul', null, 'plain'); ol.id = 'st-h-orders';
+    dd.orders.forEach(function (o) { ol.appendChild(el('li', orderText(o, false))); });
+    body.appendChild(ol);
   }
 
   // ── saving to the server ──
@@ -328,6 +464,9 @@
     if (b.dataset.plus) { if (mixCount() < need()) pick[b.dataset.plus] += 1; return renderMix(); }
     if (b.dataset.minus) { if (pick[b.dataset.minus] > 0) pick[b.dataset.minus] -= 1; return renderMix(); }
     if (b.dataset.off != null) return setOff(Number(b.dataset.off));
+    if (b.dataset.custom != null) return toggleCustom();
+    if (b.dataset.ckind) return setCustomKind(b.dataset.ckind);
+    if (b.dataset.xdel) return delExpense(b.dataset.xdel);
     if (b.dataset.remove != null) return removeLine(Number(b.dataset.remove));
     if (b.dataset.del) return del(b.dataset.del);
     switch (b.id) {
@@ -339,6 +478,8 @@
       case 'st-mix-ok': if (mixCount() === need()) { $('st-mix').hidden = true; var m = {}; FLAV.forEach(function (f) { if (pick[f.id]) m[f.id] = pick[f.id]; }); addLine(pickItem, m); } return;
       case 'st-mix-cancel': $('st-mix').hidden = true; return;
       case 'st-export': return exportCsv();
+      case 'st-x-add': return addExpense();
+      case 'st-x-export': return shareFile('munchingo-stall-expenses.csv', expensesCsv());
       case 'st-sync': return askKey();
       case 'st-view-open': return openView();
       case 'st-view-close': $('st-view').hidden = true; return;
@@ -353,16 +494,26 @@
       if (n === '' || isNaN(Number(n))) delete costs[c[1]]; else costs[c[1]] = Math.max(0, Number(n));
       writeStore(COST_STORE, costs); return render();
     }
+    if (e.target.id === 'st-dc-val') return setCustomValue(e.target.value);
+    if (e.target.id === 'st-h-day') { histDay = e.target.value; return render(); }
+    var h = e.target.id && e.target.id.match(/^st-h-(open|count)-(\w+)$/);
+    if (h && histDay && mem.days[histDay]) {
+      var hv = e.target.value.trim(), store = h[1] === 'open' ? mem.days[histDay].opening : mem.days[histDay].counted;
+      if (hv === '' || isNaN(Number(hv))) delete store[h[2]]; else store[h[2]] = Math.max(0, Math.round(Number(hv)));
+      persist(); return render();
+    }
     var m = e.target.id && e.target.id.match(/^st-open-(\w+)$/); if (!m) return;
     var v = e.target.value.trim(), dd = dayData(today);
     if (v === '' || isNaN(Number(v))) delete dd.opening[m[1]]; else dd.opening[m[1]] = Math.max(0, Math.round(Number(v)));
     persist(); render();
   });
+  document.addEventListener('input', function (e) { if (e.target.id === 'st-dc-val') setCustomValue(e.target.value); });
+  $('st-x-date').value = today;
   persist();
   applyView();
   render();
   if (navigator.serviceWorker && navigator.serviceWorker.register) navigator.serviceWorker.register('/stall-sw.js', { scope: '/stall' }).catch(function () {});
 
   syncNow();
-  window.StallTally = { csv: csv, version: 6 };   // version must match stall.js?v= in stall.html and stall-sw.js   // for the test and for a manual copy if sharing fails
+  window.StallTally = { csv: csv, expensesCsv: expensesCsv, version: 7 };   // version must match stall.js?v= in stall.html and stall-sw.js   // for the test and for a manual copy if sharing fails
 })();
